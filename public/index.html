@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clonar sitio</title>
+<style>
+  :root { --bg:#f7f7f5; --fg:#1d1d1b; --card:#fff; --line:#d9d9d4; --accent:#2b6cb0; --err:#b00020; --ok:#1e7b3a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151515; --fg:#eee; --card:#1f1f1f; --line:#333; --accent:#63a4ff; --err:#ff6b7b; --ok:#6bd68f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-weight:600; margin:10px 0 4px; font-size:13px; }
+  input { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; }
+  button { margin-top:12px; padding:9px 14px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:13px; max-height:260px; margin:8px 0 0; }
+  .status { font-weight:600; min-height:1.5em; }
+  .ok { color:var(--ok); } .err { color:var(--err); }
+  small { color:#888; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Clonar sitio o repo de GitHub</h1>
+
+  <div class="card">
+    <label for="key">API key</label>
+    <input id="key" type="password" placeholder="El valor de API_KEY en Railway" autocomplete="off">
+    <small>Se guarda solo en este navegador.</small>
+
+    <label for="site">URL a clonar</label>
+    <input id="site" placeholder="https://github.com/eshaangulati123/rea-website">
+
+    <div class="row">
+      <button id="start">Iniciar</button>
+      <button id="zip" disabled>Descargar ZIP</button>
+    </div>
+    <p class="status" id="status"></p>
+  </div>
+
+  <div class="card">
+    <strong>Respuesta</strong>
+    <pre id="log">Aún no hay peticiones.</pre>
+  </div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let jobId = null;
+  let timer = null;
+
+  // La API vive en la misma URL que esta página
+  const base = location.origin;
+  $("key").value = localStorage.getItem("cloner_key") || "";
+
+  const headers = (extra = {}) => ({ "x-api-key": $("key").value.trim(), ...extra });
+
+  function show(label, data) {
+    $("log").textContent = label + "\n" + (typeof data === "string" ? data : JSON.stringify(data, null, 2));
+  }
+  function status(text, cls = "") {
+    $("status").textContent = text;
+    $("status").className = "status " + cls;
+  }
+  function stopPolling() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  async function checkJob() {
+    const res = await fetch(`${base}/jobs/${jobId}`, { headers: headers() });
+    const data = await res.json();
+    show(`GET /jobs/${jobId} (${res.status})`, data);
+    return data;
+  }
+
+  function startPolling() {
+    stopPolling();
+    timer = setInterval(async () => {
+      try {
+        const data = await checkJob();
+        if (data.status === "done") {
+          stopPolling();
+          status(`Listo: ${data.files} archivos.`, "ok");
+          $("zip").disabled = false;
+        } else if (data.status === "error") {
+          stopPolling();
+          status(`Error: ${data.error}`, "err");
+        } else {
+          status(`Procesando... ${data.files} archivos hasta ahora.`);
+        }
+      } catch (e) {
+        stopPolling();
+        status("No se pudo consultar el estado: " + e.message, "err");
+      }
+    }, 3000);
+  }
+
+  $("start").onclick = async () => {
+    localStorage.setItem("cloner_key", $("key").value.trim());
+    stopPolling();
+    $("zip").disabled = true;
+    status("Enviando petición...");
+    try {
+      const res = await fetch(`${base}/clone`, {
+        method: "POST",
+        headers: headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ url: $("site").value.trim() }),
+      });
+      const data = await res.json();
+      show(`POST /clone (${res.status})`, data);
+      if (!res.ok) return status(data.error || "Error", "err");
+      jobId = data.id;
+      status("Trabajo iniciado. Consultando estado cada 3 s...");
+      startPolling();
+    } catch (e) {
+      status("Error de red: " + e.message, "err");
+    }
+  };
+
+  $("zip").onclick = async () => {
+    if (!jobId) return;
+    try {
+      const res = await fetch(`${base}/jobs/${jobId}/zip`, { headers: headers() });
+      if (!res.ok) {
+        show(`GET /jobs/${jobId}/zip (${res.status})`, await res.text());
+        return status("No se pudo descargar el ZIP", "err");
+      }
+      const blob = await res.blob();
+      const name = (res.headers.get("content-disposition") || "").match(/filename="?([^"]+)"?/)?.[1] || "sitio.zip";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      status(`ZIP descargado: ${name} (${(blob.size / 1024).toFixed(1)} KB)`, "ok");
+    } catch (e) {
+      status("Error al descargar: " + e.message, "err");
+    }
+  };
+</script>
+</body>
+</html>
